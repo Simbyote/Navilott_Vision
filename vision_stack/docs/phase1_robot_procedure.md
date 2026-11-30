@@ -137,8 +137,8 @@ PASS  straight run: farthest from the center: ... cm (needs <= 1.5 cm)
 | `overshoot_cm` at ±3–4 cm | Meaning | Action |
 | --- | --- | --- |
 | ≤ 1.0 | Settles without swinging | Keep the gains. Go to step 4 |
-| 1.0–2.5 | Swings past centre, comes back | Halve the gain's growth: `GAIN_SCALE = 0.1` in `src/navigation/lane_keeping.py`; rerun step 3 |
-| > 2.5, or crosses the far line | Too strong | `GAIN_SCALE = 0.1` **and** `KP_CM = 0.030`; rerun step 3 |
+| 1.0–2.5 | Swings past centre, comes back | Halve the gain's growth: `GAIN_SCALE = 0.06` in `src/navigation/lane_keeping.py`; rerun step 3 |
+| > 2.5, or crosses the far line | Too strong | `GAIN_SCALE = 0.06` **and** `KP_CM = 0.020`; rerun step 3 |
 
 Any gain change: update the pinned values in `src/tests/test_lane_keeping.py` (`test_the_gains_the_robot_drives_with`); the "as the robot did until 2026-11-12" test is the old behaviour's record and will fail by design if `KP_CM` or `GAIN_SCALE` changes: mark it with the date it stopped applying rather than deleting it. Commit with the overshoot numbers in the message.
 

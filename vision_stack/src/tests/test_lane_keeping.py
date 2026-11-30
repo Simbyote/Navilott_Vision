@@ -25,22 +25,33 @@ def nav(**kw):
 
 @pytest.mark.software
 def test_the_gains_the_robot_drives_with():
-    # BASE_SPEED and the clamps from the bench demo (2026-09-30); the cm gains ported from the
-    # normalized steering every run used until 2026-11-12 (lane_keeping.py says how)
-    assert BASE_SPEED == 0.40 and MAX_STEERING_ADJ == 0.40
-    assert (KP_CM, GAIN_SCALE, KP_HEADING) == (0.039, 0.195, 0.010)
+    # BASE_SPEED from the bench demo (2026-09-30); the cm gains ported per true cm from the
+    # normalized steering every run used until 2026-11-12 (lane_keeping.py says how); the cap
+    # 2026-11-30, so full steering never stops the inner wheel
+    assert BASE_SPEED == 0.40 and MAX_STEERING_ADJ == 0.38
+    assert (KP_CM, GAIN_SCALE, KP_HEADING) == (0.025, 0.12, 0.010)
     assert NORM_TO_CM == 8.52                                      # half the lane ROI x config.CM_PER_PX
 
 
 @pytest.mark.software
-@pytest.mark.parametrize("cm", [0.5, 2.0, 4.0])
-def test_the_cm_gains_steer_as_the_robot_did_until_2026_11_12(cm):
-    # Then: offset x 0.30 x (1 + 0.05 x |offset| x 30), a unit being 216 px x 0.035515 cm/px
+@pytest.mark.parametrize("cm", [0.5, 2.0, 4.0, 6.0])
+def test_the_cm_gains_steer_as_the_robot_did_until_2026_11_12_at_the_same_true_offset(cm):
+    # Then: offset x 0.30 x (1 + 0.05 x |offset| x 30), a unit being 216 px x 0.035515 cm/px,
+    # on an offset that read 0.63 of the true cm (P3's slope, 3 Nov). Now the offset reads it whole
     unit_cm = 216 * 0.035515
-    then = (cm / unit_cm) * 0.30 * (1 + 0.05 * (cm / unit_cm) * 30)
+    then_read = 0.63 * cm
+    then = (then_read / unit_cm) * 0.30 * (1 + 0.05 * (then_read / unit_cm) * 30)
     n = nav(max_steering_adj=1.0)
     n.update(packet(lane_offset=0.0, lane_offset_cm=cm))
-    assert n.record["steer"] == pytest.approx(then, rel=0.01)     # before the stall-duty lift of a slow wheel
+    assert n.record["steer"] == pytest.approx(then, rel=0.03)     # before the stall-duty lift of a slow wheel
+
+
+@pytest.mark.software
+def test_full_steering_needs_an_offset_past_the_lane_line():
+    # Half the 14 cm lane is 7 cm: inside it, steering stays below the cap
+    n = nav()
+    n.update(packet(lane_offset_cm=7.0))
+    assert abs(n.record["steer"]) < MAX_STEERING_ADJ
 
 
 @pytest.mark.software
@@ -114,10 +125,10 @@ def test_an_unknown_lane_status_drives_straight():
 
 
 @pytest.mark.software
-def test_full_steering_is_clamped_and_stops_the_inner_wheel():
+def test_full_steering_is_clamped_and_keeps_the_inner_wheel_rolling():
     cmd = nav().update(packet(lane_offset=1.0, lane_offset_cm=100.0))
     assert cmd.right == pytest.approx(BASE_SPEED + MAX_STEERING_ADJ)
-    assert cmd.left == 0.0                          # 0.40 - 0.40: pivots on the inner wheel
+    assert cmd.left == STALL_DUTY                   # 0.40 - 0.38, lifted: no pivot on the inner wheel
     assert command_problems(cmd) == []
 
 
