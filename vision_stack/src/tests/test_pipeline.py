@@ -159,7 +159,8 @@ def test_timing_on_records_run_chains_stages_and_changes_nothing():
     timed.perceive(frame, 4, 200)
     assert timed.last_timings_ms is not first          # a caller holding the old dict keeps it
     assert list(timed.last_geometry_ms) == list(run_chain(frame, 4, 200, SCENE_CONFIG).geometry_timings_ms) \
-        == ["edges", "lanes", "stop_line", "sign"]
+        == ["edges", "lanes", "stop_line"]               # parallel (params): the sign is the side thread's
+    assert "sign" in timed.last_side_ms
     assert sum(timed.last_geometry_ms.values()) <= timed.last_timings_ms["geometry"] + 0.5      # inside it
     assert plain.last_geometry_ms == {}
 
@@ -214,6 +215,7 @@ def test_pipeline_imports_no_linker_or_debugger():
 # derived lane ROI width; alt moves every field of both
 PACKET_CASES = {
     "measured": (SCENE_CONFIG, MEASURED_ESTIMATION),
+    "no_scale": (SCENE_CONFIG, replace(MEASURED_ESTIMATION, cm_per_px=None)),      # lane_offset_cm None, as until 2026-11-12
     "cm_scale": (SCENE_CONFIG, replace(MEASURED_ESTIMATION, cm_per_px=0.05)),
     "alt": (ALT_CONFIG, ALT_ESTIMATION),
     "ground": (replace(SCENE_CONFIG, ground=SYNTHETIC_GROUND), MEASURED_ESTIMATION),
@@ -343,7 +345,8 @@ def test_cm_scale_refuses_a_frame_of_another_size():
     small = np.zeros((240, 320, 3), np.uint8)
     with pytest.raises(ValueError, match="cm scale"):
         Pipeline(SCENE_CONFIG, replace(MEASURED_ESTIMATION, cm_per_px=0.05)).perceive(small, 1, 50)
-    Pipeline(SCENE_CONFIG).perceive(small, 1, 50)          # no cm scale: no size to hold it to
+    Pipeline(SCENE_CONFIG).perceive(np.zeros((270, 480, 3), np.uint8), 1, 50)      # MEASURED's scale, its size
+    Pipeline(SCENE_CONFIG, replace(MEASURED_ESTIMATION, cm_per_px=None)).perceive(small, 1, 50)   # no scale: no size
 
 
 @pytest.mark.software
@@ -351,7 +354,9 @@ def test_phase3_state_is_built_once_and_kept():
     pipeline = Pipeline(SCENE_CONFIG)
     processor = pipeline.processor
     assert isinstance(processor, Phase3Processor) and pipeline.last_estimation_debug is None
-    assert pipeline.estimation is MEASURED_ESTIMATION and Pipeline().estimation is MEASURED_ESTIMATION
+    # MEASURED_ESTIMATION has a ground scale (2026-11-12), so the lane ROI's width is derived once, here
+    for p in (pipeline, Pipeline()):
+        assert p.estimation.lane_roi_width_px == 480 and replace(p.estimation, lane_roi_width_px=None) == MEASURED_ESTIMATION
     _packets(pipeline, DRIVE[:3])
     assert pipeline.processor is processor
     assert pipeline.last_estimation_debug["frame_id"] == DRIVE[2].frame_id
@@ -580,5 +585,7 @@ def test_a_horizontal_blob_too_short_for_a_stop_line_still_moves_the_offset():
     # stop line, so no stop line is found for lane_offset to skip it by, yet
     # it passes the lane gates.
     p2 = Pipeline(SCENE_CONFIG).perceive(SCENES["horizontal_blob"], 1, 50)
+    clean = Pipeline(SCENE_CONFIG).perceive(SCENES["two_boundary"], 1, 50).lane_offset_results[0]
     assert not p2.stop_line_results[0].detected
-    assert p2.lane_offset_results[0].right_x != 289.5
+    blob = p2.lane_offset_results[0]
+    assert (blob.left_x, blob.right_x) != (clean.left_x, clean.right_x) and blob.offset != clean.offset

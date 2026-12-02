@@ -116,7 +116,7 @@ def test_five_positions_against_the_ruler_pass(tmp_path):
     assert eyes.asked == [lo.FRAMES] * 5 and eyes.closed
     state = json.loads((tmp_path / "out" / "results.json").read_text())["state"]
     assert state["cm_per_px"] == pytest.approx(SCALE)
-    assert "set cm_per_px=0.05000 in MEASURED_ESTIMATION" in person.said() and "14 cm = 280 px" in person.said()
+    assert "ground scale 0.05000 cm/px here" in person.said() and "14 cm = 280 px" in person.said()
     prompts = "\n".join(person.prompts)
     assert "centered in the lane" in prompts
     assert prompts.index("2 cm RIGHT") < prompts.index("2 cm LEFT") < prompts.index("4 cm RIGHT") < prompts.index("4 cm LEFT")
@@ -206,9 +206,22 @@ def test_p3s_two_cm(tmp_path, off, verdict):
 def test_the_real_eyes_lane_roi_width():
     from src.routines.camera_look import Eyes
     eyes = Eyes(source=object()).open()
-    assert eyes.roi_width_px(np.zeros((270, 480, 3), np.uint8)) == 432       # course.md: 5-95% across
-    assert eyes.roi_width_px(np.zeros((360, 640, 3), np.uint8)) == 576
+    assert eyes.roi_width_px(np.zeros((270, 480, 3), np.uint8)) == 480       # course.md: the frame's whole width
+    assert eyes.roi_width_px(np.zeros((360, 640, 3), np.uint8)) == 640
     from types import SimpleNamespace
     from src.perception.roi_crop import ROIBounds
     half = Eyes(source=object(), config=SimpleNamespace(roi=SimpleNamespace(lane=ROIBounds(0.25, 0.7, 0.75, 1.0))))
     assert half.roi_width_px(np.zeros((270, 480, 3), np.uint8)) == 240         # read from the config
+
+
+@pytest.mark.software
+def test_p3_is_judged_on_the_slope_too():
+    from src.routines.lane_offset import LaneOffset, slope
+    rows = [{"measured_cm": m, "reported_cm": round(0.63 * m - 1.15 + 1.15, 2), "error_cm": round(0.63 * m - m, 2)}
+            for m in (0.0, 2.0, -2.0, 4.0, -4.0)]
+    assert slope(rows) == pytest.approx(0.63)
+    worst, fit = LaneOffset().judge(rows)
+    assert worst["passed"] and not fit["passed"], "every placement inside 2 cm, but compressed: P3 fails"
+    good = [{**r, "reported_cm": r["measured_cm"] * 1.02} for r in rows]
+    assert all(c["passed"] for c in LaneOffset().judge([{**r, "error_cm": 0.02 * r["measured_cm"]} for r in good]))
+    assert slope([{**rows[0], "reported_cm": None}, rows[1]]) is None

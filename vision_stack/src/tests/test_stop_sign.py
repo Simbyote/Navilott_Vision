@@ -14,13 +14,15 @@ import pytest
 from src.navigation.navigation_contract import BRAKE
 from src.navigation.stop_line import StopLineTracker
 from src.navigation.stop_sign import (
-    REASON_HOLD, REASON_STOPPING, SIGN_LEAD_MS, SIGN_MEMORY_MS, STOP_SETTLE_MAX_MS, STOP_SIGN_HOLD_TIME_MS,
-    STOPPED_CPS, StopSignRule,
+    REASON_HOLD, REASON_STOPPING, SIGN_GAP_MS, SIGN_LEAD_MS, SIGN_MEMORY_MS, SIGN_MIN_FRAMES, STOP_SETTLE_MAX_MS,
+    STOP_SIGN_HOLD_TIME_MS, STOPPED_CPS, StopSignRule,
 )
 from src.tests.navigation_checks import packet, reach_frames
 
 MS = 50
-LINE = [30.0, 15.0, 5.0]            # a stop line coming down the view, then gone
+LINE = [48.0, 40.0, 32.0, 24.0, 15.0, 5.0]      # a stop line coming down the view, then gone
+assert len(LINE) >= SIGN_MIN_FRAMES        # a sign voted on every line frame counts
+SIGN = [{"stop_sign_detected": True}] * SIGN_MIN_FRAMES     # the shortest sign that counts
 REACHED = len(LINE) + reach_frames(frame_ms=MS)
 
 
@@ -53,6 +55,9 @@ def braked(out):
 def test_the_constants():
     assert (STOP_SIGN_HOLD_TIME_MS, STOPPED_CPS, STOP_SETTLE_MAX_MS, SIGN_MEMORY_MS) == (2000, 20.0, 1000, 5000)
     assert SIGN_LEAD_MS == 2000 < SIGN_MEMORY_MS
+    # The 5 Nov ghosts were voted 1-3 frames (D2); the 28 Oct figure eight's 8 real sign stops
+    # 9-82 frames a sighting, and replayed they all still stop at any minimum up to 9
+    assert (SIGN_MIN_FRAMES, SIGN_GAP_MS) == (6, 1000)
 
 
 @pytest.mark.software
@@ -97,7 +102,7 @@ def test_wheels_that_never_read_stopped_still_hold_after_the_settle_time():
 
 @pytest.mark.software
 def test_a_sign_seen_before_the_line_counts_within_the_memory():
-    early = [{"stop_sign_detected": True}] + [{}] * 20     # the sign, then 1 s before the line shows
+    early = SIGN + [{}] * 20                               # the sign, then 1 s before the line shows
     _, out = drive(early + line(sign=False))
     assert braked(out)
 
@@ -105,7 +110,7 @@ def test_a_sign_seen_before_the_line_counts_within_the_memory():
 @pytest.mark.software
 def test_a_sign_seen_too_long_before_does_not():
     gap = SIGN_MEMORY_MS // MS
-    _, out = drive([{"stop_sign_detected": True}] + [{}] * gap + line(sign=False))
+    _, out = drive(SIGN + [{}] * gap + line(sign=False))
     assert not braked(out)
 
 
@@ -140,15 +145,48 @@ def test_both_wheels_must_read_stopped(left, right):
 def test_a_sign_seen_well_before_the_line_came_into_view_is_a_ghost():
     gap = SIGN_LEAD_MS // MS + 5                             # within the memory, but before the lead
     assert (gap + len(LINE) + reach_frames(frame_ms=MS)) * MS < SIGN_MEMORY_MS
-    _, out = drive([{"stop_sign_detected": True}] + [{}] * gap + line(sign=False))
+    _, out = drive(SIGN + [{}] * gap + line(sign=False))
     assert not braked(out)
     no_lead = StopSignRule(StopLineTracker(), sign_lead_ms=None)      # the old rule: memory alone
-    _, out = drive([{"stop_sign_detected": True}] + [{}] * gap + line(sign=False), rule=no_lead)
+    _, out = drive(SIGN + [{}] * gap + line(sign=False), rule=no_lead)
     assert braked(out)
 
 
 @pytest.mark.software
 def test_a_sign_seen_within_the_lead_before_the_line_still_counts():
     gap = SIGN_LEAD_MS // MS - 2
-    _, out = drive([{"stop_sign_detected": True}] + [{}] * gap + line(sign=False))
+    _, out = drive(SIGN + [{}] * gap + line(sign=False))
+    assert braked(out)
+
+
+@pytest.mark.software
+@pytest.mark.parametrize("frames", range(1, SIGN_MIN_FRAMES))
+def test_a_sign_voted_only_briefly_at_the_line_is_a_ghost(frames):
+    # D2, 5 Nov: three false stops, each a sign voted 1-3 frames beside a red lamp, right at the line
+    _, out = drive(line(sign_frames=range(len(LINE) - frames, len(LINE))))
+    assert not braked(out)
+
+
+@pytest.mark.software
+def test_the_minimum_counts_across_the_votes_gaps_within_a_sighting():
+    # The 2-of-3 vote breaks a real sign into short runs (as short as 4 frames on 28 Oct)
+    broken = [{"stop_sign_detected": k % 3 != 2} for k in range(3 * SIGN_MIN_FRAMES // 2)]   # 2 on, 1 off
+    assert sum(f["stop_sign_detected"] for f in broken) == SIGN_MIN_FRAMES
+    _, out = drive(broken + line(sign=False))
+    assert braked(out)
+
+
+@pytest.mark.software
+def test_a_gap_longer_than_the_sighting_gap_starts_over():
+    half = SIGN_MIN_FRAMES // 2
+    gap = [{}] * (SIGN_GAP_MS // MS + 2)
+    _, out = drive(SIGN[:half] + gap + SIGN[:SIGN_MIN_FRAMES - half] + line(sign=False))
+    assert not braked(out), "two short sightings aren't one long one"
+    _, out = drive(SIGN[:half] + [{}] * 3 + SIGN[:SIGN_MIN_FRAMES - half] + line(sign=False))
+    assert braked(out)
+
+
+@pytest.mark.software
+def test_a_minimum_of_one_is_the_rule_before_2026_11_12():
+    _, out = drive(line(sign_frames=[len(LINE) - 1]), rule=StopSignRule(StopLineTracker(), sign_min_frames=1))
     assert braked(out)

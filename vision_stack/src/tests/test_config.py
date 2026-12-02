@@ -64,7 +64,8 @@ def test_measured_keeps_the_swept_lane_gates():
 def test_measured_takes_a_pair_as_a_lane_only_near_the_measured_width():
     # Pairs 61-65 px apart (a line and something beside it) and 250-300 px (a stray left anchor) fall to one line.
     lo = MEASURED.lane_offset
-    assert (lo.min_lane_width_px, lo.max_lane_width_px, lo.expected_half_lane_px) == (260.0, 400.0, 197.1)   # 2026-11-05
+    assert (lo.min_lane_width_px, lo.max_lane_width_px, lo.expected_half_lane_px) == (260.0, 450.0, 197.1)   # 2026-11-05; cap 2026-11-12
+    assert 2 * lo.expected_half_lane_px * 1.1 < lo.max_lane_width_px < 590        # room over the lane, under a street
     assert lo.min_lane_width_px < 2 * lo.expected_half_lane_px < lo.max_lane_width_px
 
 
@@ -259,7 +260,7 @@ def test_measured_estimation_is_the_defaults_plus_the_gyro_bias_and_the_odometry
     from src.estimation.estimation import Phase3Config
     from src.estimation.odometry import load_odometry
     from src.params import NOMINAL_CM_PER_COUNT, ODOMETRY_PATH
-    assert config.MEASURED_ESTIMATION == Phase3Config(gyro_bias_dps=config.GYRO_BIAS_DPS,
+    assert config.MEASURED_ESTIMATION == Phase3Config(gyro_bias_dps=config.GYRO_BIAS_DPS, cm_per_px=config.CM_PER_PX,
                                                       cm_per_count=load_odometry(ODOMETRY_PATH, NOMINAL_CM_PER_COUNT))
     # Uncalibrated, distances run on the wheel and gearbox's nominal scale; the
     # distance rules stay timed until their *_CM settings are set

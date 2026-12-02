@@ -17,7 +17,7 @@ from src.perception.roi_crop import ROICropResult
 from src.perception.geometry_shared import (
     CannyParams, GeometryBranchResult, GeometryConfig, LaneCandidate, LaneContourFilter, SignCandidate,
     SignContourFilter, StopLineCandidate, StopLineFilter, _canny, _close_edges, _contours, _horizontal_edges,
-    _mean_contour_intensity, contour_foot_x,
+    _horizontal_edges_at, _mean_contour_intensity, contour_foot_x,
 )
 from src.perception.geometry_lanes import (
     _extract_lane_candidates, _extreme_points, _filter_lane_contours, _lane_confidence, _merge_collinear,
@@ -36,7 +36,7 @@ from src.perception.geometry_sign import (
 __all__ = [
     "CannyParams", "GeometryBranchResult", "GeometryConfig", "LaneCandidate", "LaneContourFilter",
     "SignCandidate", "SignContourFilter", "StopLineCandidate", "StopLineFilter", "_canny", "_close_edges",
-    "_contours", "_horizontal_edges", "_mean_contour_intensity", "contour_foot_x", "_extract_lane_candidates",
+    "_contours", "_horizontal_edges", "_horizontal_edges_at", "_mean_contour_intensity", "contour_foot_x", "_extract_lane_candidates",
     "_extreme_points", "_filter_lane_contours", "_lane_confidence", "_merge_collinear",
     "_strip_horizontal_lines", "extract_lane_candidates", "find_lane_candidates", "_EdgeSegment",
     "_edge_segments", "_fit_segment", "_stop_line_confidence", "_stop_line_from",
@@ -69,10 +69,14 @@ class _PartClock:
 
 def _splits(lane_roi, lane_edges, lane_filter: LaneContourFilter, stop_filter: StopLineFilter):
     """
-    (stop-line split, lane split), computed once when their angles agree; lane split None when it needs its own.
+    (stop-line split, lane split) from one gradient pass; the same split when their angles
+    agree, and lane split None when the lane detector strips no lines (horizontal_edge_deg None).
     """
-    stop_split = _horizontal_edges(lane_roi, lane_edges, stop_filter.max_tilt_deg)
-    lane_split = stop_split if lane_filter.horizontal_edge_deg == stop_filter.max_tilt_deg else None
+    lane_deg, stop_deg = lane_filter.horizontal_edge_deg, stop_filter.max_tilt_deg
+    if lane_deg is None or lane_deg == stop_deg:
+        stop_split = _horizontal_edges(lane_roi, lane_edges, stop_deg)
+        return stop_split, (stop_split if lane_deg is not None else None)
+    stop_split, lane_split = _horizontal_edges_at(lane_roi, lane_edges, (stop_deg, lane_deg))
     return stop_split, lane_split
 
 
@@ -100,11 +104,14 @@ def run_geometry_branch(
     trace: bool = False,
     stop_filter: StopLineFilter = StopLineFilter(),
     timings: dict | None = None,
+    sign: bool = True,
 ) -> tuple[GeometryBranchResult, dict, dict]:
     """
     Geometry on loose ROI arrays, for tuning work; the pipeline calls run_geometry_stage().
     Returns (result, lane_debug, sign_debug). draw_overlays=False skips the debug images;
-    timings, a dict, gets each GEOMETRY_PARTS' wall ms. ValueError or TypeError names a malformed ROI.
+    timings, a dict, gets each GEOMETRY_PARTS' wall ms. sign=False leaves the sign out
+    (no candidates, an empty sign_debug, no "sign" part): parallel perception runs it on the
+    side thread. ValueError or TypeError names a malformed ROI.
     """
     _validate_rois("run_geometry_branch", lane_roi, sign_color_roi)
     clock = _PartClock(timings)
@@ -136,15 +143,17 @@ def run_geometry_branch(
     )
     clock.lap("stop_line")
 
-    sign_candidates, sign_debug = extract_sign_candidates(
-        sign_color_roi,
-        sign_filter,
-        frame_id,
-        timestamp_ms,
-        draw_overlays,
-        trace
-    )
-    clock.lap("sign")
+    sign_candidates, sign_debug = [], {}
+    if sign:
+        sign_candidates, sign_debug = extract_sign_candidates(
+            sign_color_roi,
+            sign_filter,
+            frame_id,
+            timestamp_ms,
+            draw_overlays,
+            trace
+        )
+        clock.lap("sign")
 
     result = GeometryBranchResult(
         lane_candidates,
@@ -163,6 +172,7 @@ def run_geometry_stage(
         draw_overlays: bool = False,
         trace: bool = False,
         timings: dict | None = None,
+        sign: bool = True,
     ) -> tuple[GeometryBranchResult, dict, dict]:
     """run_geometry_branch() on one ROICropResult, carrying its frame identity."""
     return run_geometry_branch(
@@ -177,6 +187,7 @@ def run_geometry_stage(
         trace = trace,
         stop_filter = config.stop_line,
         timings = timings,
+        sign = sign,
     )
 
 
@@ -184,8 +195,9 @@ def detect_geometry(
         roi: ROICropResult,
         config: GeometryConfig = GeometryConfig(),
         timings: dict | None = None,
+        sign: bool = True,
     ) -> GeometryBranchResult:
-    """Production twin of run_geometry_stage(): the result only."""
+    """Production twin of run_geometry_stage(): the result only. sign=False leaves the sign out."""
     _validate_rois("detect_geometry", roi.lane_roi, roi.sign_color_roi)
     clock = _PartClock(timings)
 
@@ -214,13 +226,15 @@ def detect_geometry(
     )
     clock.lap("stop_line")
 
-    sign_candidates = find_sign_candidates(
-        roi.sign_color_roi,
-        config.sign,
-        roi.frame_id,
-        roi.timestamp_ms,
-    )
-    clock.lap("sign")
+    sign_candidates = []
+    if sign:
+        sign_candidates = find_sign_candidates(
+            roi.sign_color_roi,
+            config.sign,
+            roi.frame_id,
+            roi.timestamp_ms,
+        )
+        clock.lap("sign")
 
     return GeometryBranchResult(
         lane_candidates,
